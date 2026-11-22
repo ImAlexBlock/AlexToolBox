@@ -24,7 +24,10 @@ final class AppModel: ObservableObject {
         let store = SettingsStore()
         self.manager = manager
         self.applier = applier
-        self.mouse = MouseModel(store: store, applier: applier, manager: manager)
+        self.mouse = MouseModel(store: store,
+                                applier: applier,
+                                manager: manager,
+                                scrollInverter: MouseScrollInverter())
         self.headset = HeadsetLink.shared
         self.usage = UsageModel()
     }
@@ -43,6 +46,7 @@ final class AppModel: ObservableObject {
             applier.restoreAll()
         }
         mouse.apply()
+        mouse.startScrollInversionIfNeeded()
 
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -56,6 +60,7 @@ final class AppModel: ObservableObject {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
         }
+        mouse.stopScrollInversion()
         applier.restoreAll()
         manager.stop()
     }

@@ -51,6 +51,10 @@ final class WindowsPointerModelTests: XCTestCase {
         let store = SettingsStore(defaults: suite)
         XCTAssertTrue(store.settings.accelerationEnabled)
         XCTAssertEqual(store.settings.speedPosition, 6)
+        XCTAssertFalse(store.reverseMouseScroll)
+
+        store.reverseMouseScroll = true
+        XCTAssertTrue(store.reverseMouseScroll)
 
         store.settings = WindowsPointerSettings(accelerationEnabled: false, speedPosition: 9)
         XCTAssertFalse(store.settings.accelerationEnabled)

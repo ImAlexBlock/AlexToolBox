@@ -5,7 +5,7 @@ struct MouseSection: View {
     @ObservedObject var model: MouseModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Toggle(isOn: Binding(
                 get: { model.accelerationEnabled },
                 set: { newValue in
@@ -26,9 +26,47 @@ struct MouseSection: View {
             .toggleStyle(.switch)
             .tint(.accentColor)
 
+            scrollToggle
             speedCard
             statusRow
             Spacer(minLength: 0)
+        }
+    }
+
+    private var scrollToggle: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("反转鼠标滚轮")
+                    .font(.system(size: 13, weight: .medium))
+                HStack(spacing: 4) {
+                    Text(model.scrollHint)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    if model.needsScrollPermission {
+                        Button("设置") {
+                            model.openAccessibilitySettings()
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 11))
+                    }
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            Toggle("", isOn: Binding(
+                get: { model.reverseMouseScroll },
+                set: { newValue in
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        model.reverseMouseScroll = newValue
+                    }
+                    model.setReverseMouseScroll(newValue)
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .tint(.accentColor)
+            .accessibilityLabel("反转鼠标滚轮")
         }
     }
 
@@ -61,7 +99,7 @@ struct MouseSection: View {
                 }
             }
         }
-        .padding(13)
+        .padding(12)
         .glassEffect(.regular, in: .rect(cornerRadius: 16))
     }
 

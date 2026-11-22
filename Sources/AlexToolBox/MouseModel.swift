@@ -13,22 +13,70 @@ final class MouseModel: ObservableObject {
 
     @Published var accelerationEnabled: Bool
     @Published var speedPosition: Int
+    @Published var reverseMouseScroll: Bool
     @Published private(set) var statusText = "正在检测指针服务"
     @Published private(set) var detailText = ""
     @Published private(set) var statusLevel: StatusLevel = .neutral
     @Published private(set) var needsInputMonitoringPermission = false
+    @Published private(set) var scrollStatus: MouseScrollInverter.Status = .off
 
     private let store: SettingsStore
     private let applier: PointerSettingsApplier
     private let manager: PointerServiceManager
+    private let scrollInverter: MouseScrollInverter
+    private var activationObserver: NSObjectProtocol?
 
-    init(store: SettingsStore, applier: PointerSettingsApplier, manager: PointerServiceManager) {
+    init(store: SettingsStore,
+         applier: PointerSettingsApplier,
+         manager: PointerServiceManager,
+         scrollInverter: MouseScrollInverter) {
         self.store = store
         self.applier = applier
         self.manager = manager
+        self.scrollInverter = scrollInverter
         let settings = store.settings
         accelerationEnabled = settings.accelerationEnabled
         speedPosition = settings.speedPosition
+        reverseMouseScroll = store.reverseMouseScroll
+        scrollInverter.onStatusChange = { [weak self] status in
+            DispatchQueue.main.async {
+                self?.scrollStatus = status
+            }
+        }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self,
+                  self.reverseMouseScroll,
+                  self.scrollStatus == .needsAccessibility else { return }
+            self.startScrollInversionIfNeeded()
+        }
+    }
+
+    deinit {
+        if let activationObserver {
+            NotificationCenter.default.removeObserver(activationObserver)
+        }
+        scrollInverter.stop()
+    }
+
+    var scrollHint: String {
+        switch scrollStatus {
+        case .running:
+            return "已启用 · 触控板不受影响"
+        case .needsAccessibility:
+            return "需要辅助功能权限，授权后重开 App"
+        case .failed:
+            return "滚轮拦截启动失败"
+        case .off:
+            return "只反转外接滚轮，不改触控板"
+        }
+    }
+
+    var needsScrollPermission: Bool {
+        scrollStatus == .needsAccessibility || scrollStatus == .failed
     }
 
     var multiplier: Double {
@@ -69,9 +117,43 @@ final class MouseModel: ObservableObject {
         updateStatus(results: [])
     }
 
+    func setReverseMouseScroll(_ enabled: Bool) {
+        reverseMouseScroll = enabled
+        store.reverseMouseScroll = enabled
+
+        guard enabled else {
+            scrollInverter.setEnabled(false)
+            return
+        }
+
+        let status = scrollInverter.setEnabled(true)
+        scrollStatus = status
+        if status == .needsAccessibility {
+            _ = MouseScrollInverter.requestAccessibility()
+        }
+    }
+
+    /// App 启动时按已保存设置恢复；不主动弹权限提示。
+    func startScrollInversionIfNeeded() {
+        guard reverseMouseScroll else { return }
+        scrollStatus = scrollInverter.setEnabled(true)
+    }
+
+    func stopScrollInversion() {
+        scrollInverter.setEnabled(false)
+    }
+
     func openInputMonitoringSettings() {
         guard let url = URL(
             string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+        else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func openAccessibilitySettings() {
+        _ = MouseScrollInverter.requestAccessibility()
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         else { return }
         NSWorkspace.shared.open(url)
     }

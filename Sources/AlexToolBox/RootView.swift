@@ -52,7 +52,7 @@ struct RootView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 250, alignment: .top)
+            .frame(height: 274, alignment: .top)
             .animation(.snappy(duration: 0.34, extraBounce: 0.06), value: section)
 
             Divider()

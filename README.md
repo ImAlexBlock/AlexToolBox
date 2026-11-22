@@ -2,7 +2,7 @@
 
 macOS 26+ 菜单栏工具，合并 Macouse 与 HeyMelodyBar：
 
-- **鼠标**：Windows 指针模型（加速开关 + 1…11 档速度），写入 Apple HID 驱动读取的指针加速属性。
+- **鼠标**：Windows 指针模型（加速开关 + 1…11 档速度），写入 Apple HID 驱动读取的指针加速属性；可选反转滚轮，只作用于离散滚轮事件。
 - **耳机**：OPPO / OnePlus 耳机私有 SPP 协议，切换自适应 / 降噪 / 通透 / 关闭。
 - **额度**：OpenCode Go 的 5 小时 / 本周 / 本月用量，支持 API Key 与自动刷新。
 
@@ -44,6 +44,7 @@ swift test
 ## 行为说明
 
 - 鼠标设置只作用于外接鼠标，不改写内置触控板；没有外接鼠标时不做写入。
+- 滚轮反转用 `CGEvent` tap 只反转 `isContinuous == 0` 的离散滚轮事件。触控板与 Magic Mouse 的连续滚动不经过这条路径；不写 `com.apple.swipescrolldirection`，不修改系统自然滚动设置。首次开启需要辅助功能权限，ad-hoc 重签后可能需要重新授权。
 - 指针原值快照保存在 `~/Library/Application Support/AlexToolBox/originals.plist`，退出时恢复。
 - 耳机通过 SDP UUID `0000079A-D102-11E1-9B23-00025B00A5A5` 识别已配对设备，通道号由 SDP 给出。
 - 耳机首次打开 RFCOMM 可能超时，代码有次数上限与退避，避免打断 ACL 链路。
