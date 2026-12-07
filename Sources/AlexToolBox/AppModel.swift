@@ -61,6 +61,7 @@ final class AppModel: ObservableObject {
             self.wakeObserver = nil
         }
         mouse.stopScrollInversion()
+        headset.stop()
         applier.restoreAll()
         manager.stop()
     }

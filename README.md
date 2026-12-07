@@ -47,6 +47,7 @@ swift test
 - 滚轮反转用 `CGEvent` tap 只反转 `isContinuous == 0` 的离散滚轮事件。触控板与 Magic Mouse 的连续滚动不经过这条路径；不写 `com.apple.swipescrolldirection`，不修改系统自然滚动设置。首次开启需要辅助功能权限，ad-hoc 重签后可能需要重新授权。
 - 指针原值快照保存在 `~/Library/Application Support/AlexToolBox/originals.plist`，退出时恢复。
 - 耳机通过 SDP UUID `0000079A-D102-11E1-9B23-00025B00A5A5` 识别已配对设备，通道号由 SDP 给出。
+- 睡眠会关闭旧 RFCOMM 通道；唤醒后重置 SDP 缓存与退避并重新扫描。记住上次连接的耳机地址，SDP 暂不可用时仍可识别；8 秒后仍未连接则尝试一次 ACL 重连。
 - 耳机首次打开 RFCOMM 可能超时，代码有次数上限与退避，避免打断 ACL 链路。
 - 额度来自 `GET https://opencode.ai/zen/go/v1/usage`（Bearer API Key）。Key 只保存在本机登录钥匙串，
   只发送到 `opencode.ai`；页面打开时立即读取，之后每 60 秒自动刷新。

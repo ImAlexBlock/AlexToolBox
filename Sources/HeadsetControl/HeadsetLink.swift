@@ -1,3 +1,5 @@
+import AppKit
+import CoreGraphics
 import Foundation
 import IOBluetooth
 import CoreBluetooth
@@ -77,8 +79,19 @@ public final class HeadsetLink: NSObject, ObservableObject {
     private var openBackoffUntil = Date.distantPast
     private var lastConnectRequest = Date.distantPast
     private var isShuttingDown = false
+    private var isSleeping = false
+    private var sdpRefreshAt = Date.distantPast
+    private var wakeReconnectTask: Task<Void, Never>?
+    private var wakeReconnectAttempted = false
+    private var lastHeadsetAddress: String?
+    private var lastHeadsetName: String?
+    private var sdpWaitStartedAt: Date?
+    private var workspaceObservers: [NSObjectProtocol] = []
     /// 必须持有：CoreBluetooth 的 XPC 连接随 manager 释放而失效。
     private var central: CBCentralManager?
+
+    private static let lastAddressKey = "headset.lastAddress"
+    private static let lastNameKey = "headset.lastName"
 
     /// 通道打开超时。实测 ACL 已在时通常 < 1 秒。
     private static let openTimeout: TimeInterval = 3
@@ -91,14 +104,52 @@ public final class HeadsetLink: NSObject, ObservableObject {
 
     public override init() {
         super.init()
+        lastHeadsetAddress = UserDefaults.standard.string(forKey: Self.lastAddressKey)
+        lastHeadsetName = UserDefaults.standard.string(forKey: Self.lastNameKey)
+        observeWorkspace()
         // 打开 RFCOMM 前先让 CoreBluetooth 栈进入 powered-on，否则首次连接容易卡死。
         central = CBCentralManager(delegate: CentralDelegate.shared, queue: .main)
         start()
     }
 
+    private func observeWorkspace() {
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(
+            center.addObserver(forName: NSWorkspace.willSleepNotification,
+                               object: nil,
+                               queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.handleSleep() }
+            }
+        )
+        workspaceObservers.append(
+            center.addObserver(forName: NSWorkspace.didWakeNotification,
+                               object: nil,
+                               queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    // 维护性 DarkWake 也会发通知；等显示真正亮起再处理。
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard let self, self.isSleeping,
+                          CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
+                    self.handleWake()
+                }
+            }
+        )
+        workspaceObservers.append(
+            center.addObserver(forName: NSWorkspace.screensDidWakeNotification,
+                               object: nil,
+                               queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isSleeping else { return }
+                    self.handleWake()
+                }
+            }
+        )
+    }
+
     // MARK: 生命周期
 
     public func start() {
+        guard !isSleeping else { return }
         isShuttingDown = false
         supervisor?.cancel()
         supervisor = Task { [weak self] in
@@ -118,16 +169,134 @@ public final class HeadsetLink: NSObject, ObservableObject {
         openTask = nil
         connectTask?.cancel()
         connectTask = nil
+        wakeReconnectTask?.cancel()
+        wakeReconnectTask = nil
         closeChannel()
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            center.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
+    }
+
+    private func handleSleep() {
+        logger.info("system sleep")
+        isSleeping = true
+        supervisor?.cancel()
+        supervisor = nil
+        openTask?.cancel()
+        openTask = nil
+        connectTask?.cancel()
+        connectTask = nil
+        pendingTimeout?.cancel()
+        pendingTimeout = nil
+        wakeReconnectTask?.cancel()
+        wakeReconnectTask = nil
+        if let device { remember(device) }
+        closeChannel()
+        device = nil
+        channelID = 0
+        openAttempts = 0
+        openBackoffUntil = .distantPast
+        lastConnectRequest = .distantPast
+        sdpRefreshAt = .distantPast
+        sdpWaitStartedAt = nil
+        wakeReconnectAttempted = false
+        state = lastHeadsetName.map { .disconnected($0) } ?? .noHeadset
+    }
+
+    private func handleWake() {
+        logger.info("system wake")
+        isSleeping = false
+        openTask?.cancel()
+        openTask = nil
+        connectTask?.cancel()
+        connectTask = nil
+        pendingTimeout?.cancel()
+        pendingTimeout = nil
+        closeChannel()
+        device = nil
+        channelID = 0
+        openAttempts = 0
+        openBackoffUntil = .distantPast
+        lastConnectRequest = .distantPast
+        sdpRefreshAt = .distantPast
+        sdpWaitStartedAt = nil
+        wakeReconnectAttempted = false
+        lastError = nil
+        state = lastHeadsetName.map { .disconnected($0) } ?? .noHeadset
+        start()
+        scheduleWakeReconnect()
+    }
+
+    private func scheduleWakeReconnect() {
+        wakeReconnectTask?.cancel()
+        wakeReconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self, !Task.isCancelled, !self.isSleeping, !self.wakeReconnectAttempted else { return }
+            self.wakeReconnectTask = nil
+            guard self.channel?.isOpen() != true,
+                  self.openTask == nil,
+                  self.connectTask == nil,
+                  let remembered = self.rememberedDevice(),
+                  !remembered.isConnected() else { return }
+            self.wakeReconnectAttempted = true
+            self.device = remembered
+            self.channelID = 0
+            self.lastConnectRequest = .distantPast
+            self.connectHeadset()
+        }
     }
 
     private func tick() async {
-        if channel?.isOpen() == true { return }
+        guard !isSleeping else { return }
+
+        if let channel, channel.isOpen() {
+            // 开通道任务还在时不要判死，交给 openTask / delegate 完成。
+            if openTask != nil || connectTask != nil { return }
+            if device?.isConnected() == true {
+                if !state.isConnected {
+                    didOpen(name: device?.name ?? "OPPO 耳机")
+                }
+                return
+            }
+            logger.info("closing stale channel")
+            closeChannel()
+            if let name = device?.name ?? lastHeadsetName {
+                state = .disconnected(name)
+            }
+        }
+
         // 正在开通道或正在建 ACL 时不要重复发起，两条路径并发会打断链路。
         if openTask != nil || connectTask != nil { return }
 
         guard let found = Self.findPairedHeadset() else {
+            if let remembered = rememberedDevice() {
+                // 睡醒后 SDP 缓存可能暂时不可用；记住的地址仍能识别已配对耳机。
+                logger.info("scan: remembered headset \(remembered.name ?? "?", privacy: .public) connected=\(remembered.isConnected())")
+                device = remembered
+                channelID = 0
+                remember(remembered)
+                if remembered.isConnected() {
+                    let name = remembered.name ?? "OPPO 耳机"
+                    if sdpWaitStartedAt == nil { sdpWaitStartedAt = Date() }
+                    if let startedAt = sdpWaitStartedAt,
+                       Date().timeIntervalSince(startedAt) > 12 {
+                        state = .disconnected(name)
+                        lastError = "耳机已连接，但未找到控制服务"
+                    } else {
+                        state = .connecting(name)
+                        refreshSDPIfNeeded([remembered])
+                    }
+                } else {
+                    sdpWaitStartedAt = nil
+                    state = .disconnected(remembered.name ?? "OPPO 耳机")
+                }
+                return
+            }
+            refreshSDPIfNeeded(Self.pairedDevices())
             logger.debug("scan: no paired melody headset")
+            sdpWaitStartedAt = nil
             if state != .noHeadset { state = .noHeadset }
             device = nil
             return
@@ -136,6 +305,8 @@ public final class HeadsetLink: NSObject, ObservableObject {
         let name = found.device.name ?? "OPPO 耳机"
         device = found.device
         channelID = found.channelID
+        sdpWaitStartedAt = nil
+        remember(found.device)
 
         guard found.device.isConnected() else {
             if state.isConnected || state == .connecting(name) { closeChannel() }
@@ -150,6 +321,39 @@ public final class HeadsetLink: NSObject, ObservableObject {
         beginOpen(name: name)
     }
 
+    private static func pairedDevices() -> [IOBluetoothDevice] {
+        IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []
+    }
+
+    private func rememberedDevice() -> IOBluetoothDevice? {
+        guard let address = lastHeadsetAddress,
+              let remembered = IOBluetoothDevice(addressString: address),
+              remembered.isPaired() else { return nil }
+        return remembered
+    }
+
+    private func remember(_ device: IOBluetoothDevice) {
+        guard let address = device.addressString else { return }
+        if lastHeadsetAddress != address {
+            lastHeadsetAddress = address
+            UserDefaults.standard.set(address, forKey: Self.lastAddressKey)
+        }
+        if let name = device.name, lastHeadsetName != name {
+            lastHeadsetName = name
+            UserDefaults.standard.set(name, forKey: Self.lastNameKey)
+        }
+    }
+
+    /// SDP 缓存跨睡眠可能失效；没有找到服务时按冷却时间整体刷新一次。
+    private func refreshSDPIfNeeded(_ devices: [IOBluetoothDevice]) {
+        guard Date() >= sdpRefreshAt, !devices.isEmpty else { return }
+        sdpRefreshAt = Date().addingTimeInterval(30)
+        for device in devices {
+            _ = device.performSDPQuery(nil)
+        }
+        logger.info("SDP refresh for \(devices.count) device(s)")
+    }
+
     // MARK: 发现
 
     struct Paired {
@@ -160,7 +364,7 @@ public final class HeadsetLink: NSObject, ObservableObject {
     /// 已配对、SDP 里带 melody 服务的设备。不看 `isConnected`，因为用户可能需要主动连接。
     /// 多副耳机同时配对时优先取已连接的那副。
     static func findPairedHeadset() -> Paired? {
-        let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []
+        let paired = pairedDevices()
         var fallback: Paired?
         for dev in paired {
             guard let channel = channelID(for: dev) else { continue }
