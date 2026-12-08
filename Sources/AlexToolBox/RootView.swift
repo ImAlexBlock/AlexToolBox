@@ -47,7 +47,7 @@ struct RootView: View {
                     HeadsetSection(link: model.headset)
                         .transition(.blurReplace)
                 case .usage:
-                    UsageSection(model: model.usage)
+                    UsageSection(model: model.usage, relay: model.relay)
                         .transition(.blurReplace)
                 }
             }

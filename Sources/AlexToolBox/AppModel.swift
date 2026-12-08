@@ -12,6 +12,7 @@ final class AppModel: ObservableObject {
     let mouse: MouseModel
     let headset: HeadsetLink
     let usage: UsageModel
+    let relay: LynShenModel
 
     private let manager: PointerServiceManager
     private let applier: PointerSettingsApplier
@@ -30,6 +31,7 @@ final class AppModel: ObservableObject {
                                 scrollInverter: MouseScrollInverter())
         self.headset = HeadsetLink.shared
         self.usage = UsageModel()
+        self.relay = LynShenModel()
     }
 
     func start() {
@@ -62,6 +64,7 @@ final class AppModel: ObservableObject {
         }
         mouse.stopScrollInversion()
         headset.stop()
+        relay.stop()
         applier.restoreAll()
         manager.stop()
     }

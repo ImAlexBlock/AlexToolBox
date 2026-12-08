@@ -32,9 +32,15 @@ let package = Package(
             path: "Sources/UsageControl",
             linkerSettings: [.linkedFramework("Security")]
         ),
+        .target(
+            name: "RelayControl",
+            dependencies: ["UsageControl"],
+            path: "Sources/RelayControl"
+        ),
         .executableTarget(
             name: "AlexToolBox",
-            dependencies: ["MouseControl", "HeadsetControl", "UsageControl"],
+            dependencies: ["MouseControl", "HeadsetControl", "UsageControl",
+                           "RelayControl"],
             path: "Sources/AlexToolBox"
         ),
         .testTarget(
@@ -51,6 +57,11 @@ let package = Package(
             name: "UsageControlTests",
             dependencies: ["UsageControl"],
             path: "Tests/UsageControlTests"
+        ),
+        .testTarget(
+            name: "RelayControlTests",
+            dependencies: ["RelayControl"],
+            path: "Tests/RelayControlTests"
         ),
     ],
     swiftLanguageModes: [.v5]

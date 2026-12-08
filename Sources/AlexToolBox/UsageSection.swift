@@ -3,12 +3,51 @@ import UsageControl
 
 struct UsageSection: View {
     @ObservedObject var model: UsageModel
+    @ObservedObject var relay: LynShenModel
     @FocusState private var keyFieldFocused: Bool
+    @State private var source: UsageSource = .openCode
+    @Namespace private var sourceNamespace
+
+    private enum UsageSource: String, CaseIterable, Identifiable {
+        case openCode
+        case lynShen
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .openCode: return "OpenCode Go"
+            case .lynShen: return "LynShen 中转"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .openCode: return "chart.bar.fill"
+            case .lynShen: return "arrow.left.arrow.right"
+            }
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             header
 
+            if source == .openCode {
+                openCodeBody
+                    .onAppear { model.setPageVisible(true) }
+                    .onDisappear { model.setPageVisible(false) }
+            } else {
+                LynShenSection(model: relay)
+            }
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.8), value: source)
+    }
+
+    // MARK: - OpenCode Go
+
+    private var openCodeBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
             if model.hasStoredKey && !model.isEditingKey {
                 if let snapshot = model.snapshot {
                     UsageQuotaCard(snapshot: snapshot)
@@ -25,64 +64,107 @@ struct UsageSection: View {
                 Label(errorText, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 10))
                     .foregroundStyle(.orange)
+                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             footer
             Spacer(minLength: 0)
         }
-        .onAppear { model.setPageVisible(true) }
-        .onDisappear { model.setPageVisible(false) }
         .animation(.spring(response: 0.32, dampingFraction: 0.8), value: model.hasStoredKey)
         .animation(.spring(response: 0.32, dampingFraction: 0.8), value: model.isEditingKey)
     }
 
     // MARK: - 顶部
 
+    /// 单行顶部：图标 + 来源胶囊 + 刷新。弹窗高度 274 是硬约束，标题与来源合并成一行。
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ZStack {
                 Circle()
                     .fill(Color.accentColor.opacity(0.16))
-                    .frame(width: 36, height: 36)
-                Image(systemName: "chart.bar.fill")
-                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 28, height: 28)
+                Image(systemName: source.symbol)
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Color.accentColor)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("OpenCode Go")
-                    .font(.system(size: 13, weight: .semibold))
-                Text(model.hasStoredKey ? "每 60 秒自动刷新" : "添加 API Key 查看额度")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
+            sourceSwitcher
 
-            Spacer(minLength: 0)
-
-            if model.hasStoredKey {
+            if source == .lynShen {
+                refreshButton(isRefreshing: !relay.refreshingIDs.isEmpty) {
+                    relay.refreshSelected()
+                }
+            } else if model.hasStoredKey {
                 if model.isLoading {
                     ProgressView()
                         .controlSize(.small)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 26, height: 26)
                 } else {
-                    Button {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                            model.refresh()
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 28, height: 28)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .help("立即刷新")
+                    refreshButton(isRefreshing: false) { model.refresh() }
                 }
             }
         }
+    }
+
+    private func refreshButton(isRefreshing: Bool,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 26, height: 26)
+                .contentShape(Circle())
+                .opacity(isRefreshing ? 0.35 : 1)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .disabled(isRefreshing)
+        .help("立即刷新")
+    }
+
+    // MARK: - 来源切换
+
+    private var sourceSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(UsageSource.allCases) { item in
+                Button {
+                    guard source != item else { return }
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.76)) {
+                        source = item
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(item.title)
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .contentShape(Capsule())
+                    .background {
+                        if source == item {
+                            Capsule()
+                                .fill(Color.accentColor.opacity(0.22))
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(Color.accentColor.opacity(0.32),
+                                                      lineWidth: 0.5)
+                                )
+                                .matchedGeometryEffect(id: "usage-source-pill",
+                                                       in: sourceNamespace)
+                        }
+                    }
+                    .foregroundStyle(source == item ? Color.primary : Color.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2.5)
+        .frame(maxWidth: .infinity)
+        .glassEffect(.regular, in: .capsule)
     }
 
     // MARK: - API Key
