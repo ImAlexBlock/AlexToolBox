@@ -29,7 +29,7 @@ Feature flows:
 1. **Pointer:** `MouseSection` → `MouseModel` → `SettingsStore` (UserDefaults) → `PointerSettingsApplier` → `PointerServiceManager` → private `IOHIDServiceClientSetProperty`. Originals are snapshotted under `~/Library/Application Support/AlexToolBox/originals.plist` and restored on quit, or on next launch after a crash.
 2. **Wheel inversion:** `MouseScrollInverter` installs a `CGEvent` tap and negates vertical deltas only when `scrollWheelEventIsContinuous == 0`. Trackpads and Magic Mouse continuous events are intentionally excluded.
 3. **Headset:** `HeadsetLink` is a singleton with a 2-second supervisor loop. It finds paired devices by the melody SDP UUID, opens RFCOMM, then uses `OpoProtocol` TLV/frame encoding to set ANC and receive status. It handles sleep/wake, SDP refresh, and one post-wake ACL retry.
-4. **Quota:** `UsageSection` → `UsageModel` (visible-page 60s auto-refresh) → `OpenCodeGoUsageClient` (`URLSession`) → `OpenCodeGoUsageParser`; `KeychainStore` persists the API Key. `UsageQuotaCard` uses `TimelineView(.periodic(by: 30))` for reset countdowns.
+4. **Quota:** `UsageSection` → `UsageModel` → `OpenCodeGoUsageClient` (`URLSession`) → `OpenCodeGoUsageParser`; `KeychainStore` persists the API Key. Refresh timing is `UsageControl.RefreshCadence` (60s visible / 300s hidden, 60s tick): a stale snapshot refreshes the moment the panel opens, and the app keeps polling after it closes, so reopening never shows hours-old numbers. `LynShenModel` reuses the same cadence and caches device keys in memory so a refresh never re-reads the Keychain. `UsageQuotaCard` uses `TimelineView(.periodic(by: 30))` for reset countdowns.
 
 ## Key Directories
 
@@ -42,7 +42,7 @@ Feature flows:
 | `Sources/MacouseSPI/` | Private IOKit HID SPI declarations and link anchor |
 | `Tests/` | `MouseControlTests`, `HeadsetControlTests`, `UsageControlTests` |
 | `Resources/Info.plist` | Bundle metadata, `LSUIElement`, Bluetooth usage strings |
-| `build.sh` | Release build → hand-made `.app` bundle → ad-hoc signature |
+| `build.sh` | Release build → hand-made `.app` bundle → stable-identity signature (ad-hoc fallback) |
 
 ## Development Commands
 
@@ -52,7 +52,7 @@ swift test
 swift test --filter MouseControlTests
 swift test --filter AccelerationTableTests/testEncodingLayout
 
-# Release build + bundle + ad-hoc sign
+# Release build + bundle + sign (stable identity, ad-hoc fallback)
 ./build.sh
 
 # Run the built app
@@ -112,14 +112,14 @@ swift build -c release --product AlexToolBox
 | `Sources/UsageControl/KeychainStore.swift` | Keychain service/account and error mapping |
 | `Sources/MacouseSPI/include/MacouseSPI.h` | Private IOKit SPI declarations; derived from LinearMouse's MIT-licensed `IOKitSPIMac.h`; keep attribution |
 | `Resources/Info.plist` | `dev.alexblock.alextoolbox`, macOS 26, Bluetooth strings, `LSUIElement`; bump version together with `OpenCodeGoUsageClient`'s hardcoded User-Agent |
-| `build.sh` | Toolchain selection, bundle assembly, ad-hoc signing |
+| `build.sh` | Toolchain selection, bundle assembly, stable-identity signing |
 
 ## Runtime/Tooling Preferences
 
 - **Platform:** macOS 26.0 minimum; Swift tools 6.2; Swift language mode v5. Liquid Glass APIs are unguarded, so lowering the deployment target is a compile break.
 - **Toolchain:** Xcode (`/Applications/Xcode.app/Contents/Developer`); SwiftPM only, no Bun/Node/package-manager dependencies. Builds are arm64-only.
 - **Bundle:** hand-assembled by `build.sh`; `Info.plist` is copied verbatim and `Contents/Resources` stays empty. Adding resources requires editing `build.sh`, not `Package.swift`. Keep `dev.alexblock.alextoolbox` in sync across `Info.plist`, `build.sh`, os_log subsystem, and Keychain service.
-- **Signing:** ad-hoc (`codesign --sign -`), no entitlements, hardened runtime, notarization, or universal binary. Every rebuild can invalidate TCC grants for Accessibility, Input Monitoring, or Bluetooth; `tccutil reset <service> dev.alexblock.alextoolbox` is the reset path.
+- **Signing:** `build.sh` signs with the first codesigning identity in the login keychain (`CODESIGN_IDENTITY` overrides) and only falls back to ad-hoc (`codesign --sign -`) when none exists. The identity is what keeps Keychain ACLs and TCC grants across rebuilds: an ad-hoc designated requirement is the cdhash, so it changes every build and every rebuild re-prompts; a certificate pins it to `identifier "dev.alexblock.alextoolbox" and certificate leaf = H"…"`. Do not reintroduce an unconditional `--sign -`. No entitlements, hardened runtime, notarization, or universal binary; the Data Protection keychain (`kSecUseDataProtectionKeychain`) needs an entitlement and must stay unused. If a grant is still stale: `tccutil reset <service> dev.alexblock.alextoolbox`.
 - **Permissions:** Bluetooth usage strings are in `Info.plist`. Wheel inversion requires **Accessibility** (`AXIsProcessTrusted`); the app only *infers* missing **Input Monitoring** from zero visible HID services and deep-links to settings.
 - **Artifacts:** `.build/` and `build/` are ignored; do not commit generated bundles or DerivedData.
 

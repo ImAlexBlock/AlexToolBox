@@ -5,7 +5,8 @@ import UsageControl
 /// OpenCode Go 额度页状态：API Key、额度快照和自动刷新。
 @MainActor
 final class UsageModel: ObservableObject {
-    static let refreshInterval: TimeInterval = 60
+    /// 可见 60 秒、不可见 300 秒。节拍判定集中在 `RefreshCadence`，便于测试。
+    static let cadence = RefreshCadence()
 
     @Published var keyDraft = ""
     @Published var isEditingKey = false
@@ -29,6 +30,8 @@ final class UsageModel: ObservableObject {
          client: OpenCodeGoUsageClient = OpenCodeGoUsageClient()) {
         self.keychain = keychain
         self.client = client
+        // 启动时不读钥匙串：ad-hoc 重签后首次读取会弹系统授权框，不该在用户没打开额度页时出现。
+        // 面板第一次打开时读入 Key 并常驻内存，之后的刷新（含面板关闭时的后台轮询）都用它。
         startAutoRefresh()
     }
 
@@ -44,9 +47,12 @@ final class UsageModel: ObservableObject {
             didLoadKey = true
             loadStoredKey()
         }
-        if hasStoredKey, snapshot == nil {
-            refresh()
+        // 打开面板时只要数据过期就立刻刷新：旧实现只在 `snapshot == nil` 时读取，
+        // 于是重新打开看到的是上次打开那一刻的数值。
+        guard hasStoredKey, Self.cadence.isDue(visible: true, lastUpdated: lastUpdated) else {
+            return
         }
+        refresh()
     }
 
     func saveDraftKey() {
@@ -145,27 +151,40 @@ final class UsageModel: ObservableObject {
         }
     }
 
+    /// 只读 Key，不触发请求：调用方（`setPageVisible`）随后按节拍决定要不要刷新，
+    /// 否则首次打开会连发两次。
     private func loadStoredKey() {
         do {
             guard let key = try keychain.load(), !key.isEmpty else { return }
             storedKey = key
             hasStoredKey = true
-            refresh()
         } catch {
             errorText = error.localizedDescription
         }
     }
 
+    /// 每 60 秒打一次点：可见时按前台节拍刷新，不可见时降到后台节拍，
+    /// 避免菜单栏 App 常驻却一直拿着几小时前的数据。
     private func startAutoRefresh() {
         autoTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(
-                    nanoseconds: UInt64(Self.refreshInterval * 1_000_000_000))
-                guard !Task.isCancelled, let self else { return }
-                if self.isPageVisible, self.hasStoredKey, self.autoRefreshEnabled {
-                    self.refresh()
+                guard let self else { return }
+                self.refreshIfDue()
+                do {
+                    try await Task.sleep(
+                        nanoseconds: UInt64(Self.cadence.foregroundInterval * 1_000_000_000))
+                } catch {
+                    return
                 }
             }
         }
+    }
+
+    private func refreshIfDue() {
+        guard hasStoredKey, autoRefreshEnabled, !isEditingKey else { return }
+        guard Self.cadence.isDue(visible: isPageVisible, lastUpdated: lastUpdated) else {
+            return
+        }
+        refresh()
     }
 }

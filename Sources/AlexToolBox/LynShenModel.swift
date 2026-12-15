@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import RelayControl
+import UsageControl
 
 /// LynShen 中转站多账号状态：设备码登录、按账号快照、60 秒自动刷新。
 @MainActor
@@ -10,7 +11,8 @@ final class LynShenModel: ObservableObject {
         case waiting(userCode: String, url: URL, expiresAt: Date)
     }
 
-    static let refreshInterval: TimeInterval = 60
+    /// 可见 60 秒、不可见 300 秒，与 OpenCode 额度共用同一套节拍判定。
+    static let cadence = RefreshCadence()
     static let pollInterval: TimeInterval = 5
     static let slowPollInterval: TimeInterval = 10
 
@@ -33,6 +35,9 @@ final class LynShenModel: ObservableObject {
     private var pendingDeviceCode: String?
     private var isPageVisible = false
     private var didInitialRefresh = false
+    /// 设备密钥的内存副本。每次刷新都去读钥匙串会反复弹系统授权框（重签后 ACL 失效），
+    /// 所以每个账号只在第一次用到时读一次，之后都用这里。
+    private var keyCache: [String: String] = [:]
 
     init(store: LynShenAccountStore = LynShenAccountStore(),
          client: LynShenClient = LynShenClient()) {
@@ -70,9 +75,29 @@ final class LynShenModel: ObservableObject {
     func setPageVisible(_ visible: Bool) {
         isPageVisible = visible
         guard visible else { return }
+        guard !accounts.isEmpty else {
+            didInitialRefresh = true
+            return
+        }
         if !didInitialRefresh {
             didInitialRefresh = true
             refreshAll()
+            return
+        }
+        // 重新打开时补齐过期账号：旧实现只在第一次可见时拉取，
+        // 之后切走再回来看到的是上次打开那一刻的数值。
+        if hasStaleSnapshot(visible: true) {
+            refreshAll()
+        }
+    }
+
+    /// 任一账号缺快照或快照超过当前节拍即视为过期。
+    private func hasStaleSnapshot(visible: Bool) -> Bool {
+        let now = Date()
+        return accounts.contains { account in
+            Self.cadence.isDue(visible: visible,
+                               lastUpdated: snapshots[account.id]?.fetchedAt,
+                               now: now)
         }
     }
 
@@ -89,6 +114,7 @@ final class LynShenModel: ObservableObject {
 
     func removeAccount(_ id: String) {
         store.remove(id: id)
+        keyCache[id] = nil
         accounts = store.accounts
         snapshots[id] = nil
         errors[id] = nil
@@ -133,11 +159,16 @@ final class LynShenModel: ObservableObject {
         defer { refreshingIDs.remove(id) }
 
         let key: String?
-        do {
-            key = try store.key(for: id)
-        } catch {
-            errors[id] = error.localizedDescription
-            return
+        if let cached = keyCache[id] {
+            key = cached
+        } else {
+            do {
+                key = try store.key(for: id)
+            } catch {
+                errors[id] = error.localizedDescription
+                return
+            }
+            if let key, !key.isEmpty { keyCache[id] = key }
         }
 
         guard let key, !key.isEmpty else {
@@ -266,6 +297,7 @@ final class LynShenModel: ObservableObject {
     private func finishLogin(key: String, keyID: String, user: LynShenUser) async {
         do {
             try store.saveKey(key, for: user.id)
+            keyCache[user.id] = key
         } catch {
             loginError = error.localizedDescription
             login = nil
@@ -290,15 +322,27 @@ final class LynShenModel: ObservableObject {
 
     // MARK: - 自动刷新
 
+    /// 每 60 秒打一次点：面板可见时按前台节拍刷新过期账号，不可见时降到后台节拍。
     private func startAutoRefresh() {
         autoTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(
-                    nanoseconds: UInt64(Self.refreshInterval * 1_000_000_000))
-                guard !Task.isCancelled, let self else { return }
-                guard self.isPageVisible, !self.accounts.isEmpty else { continue }
-                self.refreshAll()
+                guard let self else { return }
+                self.refreshIfDue()
+                do {
+                    try await Task.sleep(
+                        nanoseconds: UInt64(Self.cadence.foregroundInterval * 1_000_000_000))
+                } catch {
+                    return
+                }
             }
         }
+    }
+
+    private func refreshIfDue() {
+        // 用户没打开过中转页就不碰钥匙串：重签后首次读取会弹系统授权框，
+        // 不该在启动时莫名其妙地出现。打开过一次之后才进入后台轮询。
+        guard didInitialRefresh, !accounts.isEmpty, loginTask == nil else { return }
+        guard hasStaleSnapshot(visible: isPageVisible) else { return }
+        refreshAll()
     }
 }

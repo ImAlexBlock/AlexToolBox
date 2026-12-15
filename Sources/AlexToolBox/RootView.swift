@@ -84,32 +84,30 @@ struct RootView: View {
 
     // MARK: - 顶部
 
+    /// 单行身份 + 实时耳机状态。原来的两行标题 + 「指针 · 耳机 · 额度」罗列 + 玻璃胶囊
+    /// 三者信息重复（下方分段控件已经说明分区），挤在同一行里既拥挤又抢视觉，改成一行。
     private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wrench.and.screwdriver.fill")
-                .font(.system(size: 16, weight: .semibold))
+        HStack(spacing: 8) {
+            MenuBarIcon.image
+                .frame(width: 15, height: 15)
                 .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
+                .frame(width: 24, height: 24)
                 .background(
                     LinearGradient(colors: [.accentColor, .accentColor.opacity(0.62)],
                                    startPoint: .topLeading,
                                    endPoint: .bottomTrailing),
-                    in: .rect(cornerRadius: 10)
+                    in: .rect(cornerRadius: 7)
                 )
-                .shadow(color: .accentColor.opacity(0.32), radius: 7, y: 2)
+                .shadow(color: .accentColor.opacity(0.28), radius: 5, y: 1)
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text("AlexToolBox")
-                    .font(.system(size: 15, weight: .semibold))
-                Text("指针 · 耳机 · 额度")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
+            Text("AlexToolBox")
+                .font(.system(size: 13, weight: .semibold))
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
 
-            HeadsetStatusPill(link: model.headset)
+            HeadsetStatusLine(link: model.headset)
         }
+        .frame(height: 24)
     }
 
     // MARK: - 分段切换
@@ -180,23 +178,44 @@ struct RootView: View {
     }
 }
 
-// MARK: - 耳机状态胶囊
+// MARK: - 耳机状态行
 
-private struct HeadsetStatusPill: View {
+/// 顶部的实时耳机状态。`AppModel` 本身不发布耳机状态，所以这里单独观察 `HeadsetLink`。
+/// 只有一个圆点 + 一行字，不再用玻璃胶囊：胶囊和下方分段控件抢视觉，也挤掉了标题行。
+private struct HeadsetStatusLine: View {
     @ObservedObject var link: HeadsetLink
 
     var body: some View {
         HStack(spacing: 5) {
             Circle()
-                .fill(link.state.isConnected ? Color.green : Color.orange)
-                .frame(width: 6, height: 6)
-            Text(link.state.isConnected ? "耳机在线" : "耳机离线")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.primary)
+                .fill(dotColor)
+                .frame(width: 5, height: 5)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .contentTransition(.opacity)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .glassEffect(.regular, in: .capsule)
+        .animation(.easeOut(duration: 0.2), value: text)
         .accessibilityElement(children: .combine)
     }
+
+    private var text: String {
+        switch link.state {
+        case .noHeadset: return "未配对 OPPO 耳机"
+        case .disconnected: return "耳机未连接"
+        case .connecting: return "正在连接耳机…"
+        case .connected: return "耳机已连接"
+        }
+    }
+
+    private var dotColor: Color {
+        switch link.state {
+        case .connected: return .green
+        case .connecting: return .orange
+        case .disconnected: return .orange.opacity(0.55)
+        case .noHeadset: return .secondary.opacity(0.5)
+        }
+    }
 }
+

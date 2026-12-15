@@ -11,7 +11,7 @@ macOS 26+ 菜单栏工具，合并 Macouse 与 HeyMelodyBar：
 ## 构建与运行
 
 ```bash
-./build.sh                 # release → build/AlexToolBox.app → ad-hoc 签名
+./build.sh                 # release → build/AlexToolBox.app → 固定证书签名（无证书时退回 ad-hoc）
 open build/AlexToolBox.app
 ```
 
@@ -46,13 +46,15 @@ swift test
 ## 行为说明
 
 - 鼠标设置只作用于外接鼠标，不改写内置触控板；没有外接鼠标时不做写入。
-- 滚轮反转用 `CGEvent` tap 只反转 `isContinuous == 0` 的离散滚轮事件。触控板与 Magic Mouse 的连续滚动不经过这条路径；不写 `com.apple.swipescrolldirection`，不修改系统自然滚动设置。首次开启需要辅助功能权限，ad-hoc 重签后可能需要重新授权。
+- 滚轮反转用 `CGEvent` tap 只反转 `isContinuous == 0` 的离散滚轮事件。触控板与 Magic Mouse 的连续滚动不经过这条路径；不写 `com.apple.swipescrolldirection`，不修改系统自然滚动设置。首次开启需要辅助功能权限。
+- `build.sh` 用登录钥匙串里的第一张代码签名证书签名（`CODESIGN_IDENTITY` 可覆盖），只有找不到证书时才退回 ad-hoc。固定证书让钥匙串条目的 ACL 和辅助功能/蓝牙授权跨构建保留：ad-hoc 的 designated requirement 是 cdhash，每次构建都变，于是每次重装都要重新输入登录密码。
 - 指针原值快照保存在 `~/Library/Application Support/AlexToolBox/originals.plist`，退出时恢复。
 - 耳机通过 SDP UUID `0000079A-D102-11E1-9B23-00025B00A5A5` 识别已配对设备，通道号由 SDP 给出。
 - 睡眠会关闭旧 RFCOMM 通道；唤醒后重置 SDP 缓存与退避并重新扫描。记住上次连接的耳机地址，SDP 暂不可用时仍可识别；8 秒后仍未连接则尝试一次 ACL 重连。
 - 耳机首次打开 RFCOMM 可能超时，代码有次数上限与退避，避免打断 ACL 链路。
 - 额度来自 `GET https://opencode.ai/zen/go/v1/usage`（Bearer API Key）。Key 只保存在本机登录钥匙串，
-  只发送到 `opencode.ai`；页面打开时立即读取，之后每 60 秒自动刷新。
+  只发送到 `opencode.ai`；页面打开时数据过期就立即刷新，之后每 60 秒刷新一次，面板关闭后仍每 5 分钟刷新，
+  所以重新打开看到的是当前额度而不是上次打开时的数值。
 - LynShen 中转走设备码登录（`/api/desktop/oauth/device` → 浏览器 `/oauth/authorize` → 轮询
   `/token`），不保存账号密码、不使用网页会话。设备密钥存本机钥匙串（service
   `dev.alexblock.alextoolbox.lynshen`，account 为网关用户 UUID），账号列表与选中项存
